@@ -1,0 +1,22 @@
+[
+    {
+        "test_id": "RAG-001",
+        "document_id": 6,
+        "question": "What are the main findings of this research report?",
+        "expected_chunk_ids": [6, 7],
+        "expected_facts": [
+            "The report contains fictional observations",
+            "The study examines MVT-204",
+            "The dataset is too small for statistical conclusions"
+        ]
+    },
+    {
+        "test_id": "RAG-002",
+        "document_id": 6,
+        "question": "How many experimental batches were recorded?",
+        "expected_chunk_ids": [6],
+        "expected_facts": [
+            "Three experimental batches were recorded"
+        ]
+    }
+]

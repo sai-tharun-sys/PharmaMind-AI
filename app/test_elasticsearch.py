@@ -1,0 +1,3 @@
+from app.core.elasticsearch_client import check_elasticsearch_connection
+
+check_elasticsearch_connection()

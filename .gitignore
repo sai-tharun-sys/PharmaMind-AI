@@ -1,4 +1,39 @@
-.venv/
-__pycache__/
+# Environment and secrets
 .env
+.env.*
+!.env.example
+
+# Python environment
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Local data and uploaded documents
+.data/
+uploads/
+extracted/
+document.docx
+
+# Databases and checkpoints
+*.sqlite
+*.sqlite3
+*.db
+*.log
+
+# Vector indexes
+*.faiss
+*.index
+
+# IDE files
+.vscode/
+.idea/
+
+# Testing and cache
 .pytest_cache/
+.coverage
+htmlcov/
+
+# Operating system
+.DS_Store
+Thumbs.db
