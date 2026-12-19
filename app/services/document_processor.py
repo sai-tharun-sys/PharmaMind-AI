@@ -2,6 +2,7 @@ from pathlib import Path
 
 from app.database.connection import SessionLocal
 from app.models.document import Document
+from app.models.document_chunk import DocumentChunk
 from app.models.audit_log import AuditLog
 
 from app.services.document_extractor import (
@@ -15,19 +16,13 @@ from app.services.document_classifier import classify_document
 from app.services.chunker import split_text_into_chunks
 from app.services.chunk_storage import save_document_chunks
 
+from app.scripts.index_chunks_to_elasticsearch import index_chunks
+from app.services.vector_store import build_faiss_index
 
-# --------------------------------------------------
-# PROJECT DIRECTORIES
-# --------------------------------------------------
 
 BASE_DIR = Path(__file__).resolve().parents[2]
-
 EXTRACTED_DIR = BASE_DIR / ".data" / "extracted"
 
-
-# --------------------------------------------------
-# AUDIT LOGGING HELPER
-# --------------------------------------------------
 
 def add_processing_audit(
     db,
@@ -48,17 +43,11 @@ def add_processing_audit(
     db.add(audit_record)
 
 
-# --------------------------------------------------
-# DOCUMENT PROCESSING PIPELINE
-# --------------------------------------------------
-
 def process_document(document_id: int):
 
     db = SessionLocal()
 
     try:
-
-        # STEP 1: Retrieve document
 
         document = (
             db.query(Document)
@@ -67,134 +56,83 @@ def process_document(document_id: int):
         )
 
         if document is None:
-
             print(f"Document {document_id} not found.")
-
             return
-
-        # STEP 2: Mark processing as started
 
         document.processing_status = "processing"
 
         add_processing_audit(
-            db=db,
-            document_id=document_id,
-            action="DOCUMENT_PROCESSING_STARTED",
-            status="SUCCESS",
-            details="Document processing started."
+            db,
+            document_id,
+            "DOCUMENT_PROCESSING_STARTED",
+            "SUCCESS",
+            "Document processing started."
         )
 
         db.commit()
 
-        # STEP 3: Identify file extension
-
         file_path = Path(document.storage_path)
-
         file_extension = file_path.suffix.lower()
 
-        # STEP 4: Extract document text
+        # STEP 1: Extract text
 
         if file_extension == ".pdf":
-
-            extracted_text = extract_pdf_text(
-                document.storage_path
-            )
+            extracted_text = extract_pdf_text(document.storage_path)
 
         elif file_extension == ".docx":
-
-            extracted_text = extract_docx_text(
-                document.storage_path
-            )
+            extracted_text = extract_docx_text(document.storage_path)
 
         elif file_extension == ".csv":
-
-            extracted_text = extract_csv_text(
-                document.storage_path
-            )
+            extracted_text = extract_csv_text(document.storage_path)
 
         else:
-
             raise ValueError(
                 f"Unsupported document format: {file_extension}"
             )
 
-        # STEP 5: Clean extracted text
+        # STEP 2: Clean text
 
         cleaned_text = clean_text(extracted_text)
 
         if not cleaned_text:
+            raise ValueError("No readable text was extracted.")
 
-            raise ValueError(
-                "No readable text was extracted."
-            )
+        # STEP 3: Classify document
 
-        # STEP 6: Classify document
+        classification_result = classify_document(cleaned_text)
 
-        classification_result = classify_document(
-            cleaned_text
-        )
-
-        document_category = classification_result[
-            "document_category"
-        ]
-
-        classification_confidence = classification_result[
-            "confidence"
-        ]
-
-        classification_status = classification_result[
-            "status"
-        ]
-
-        matched_keywords = classification_result[
-            "matched_keywords"
-        ]
-
-        print("\n========== DOCUMENT CLASSIFICATION ==========")
-
-        print("Document Category:", document_category)
-
-        print("Confidence:", classification_confidence)
-
-        print("Classification Status:", classification_status)
-
-        print("Matched Keywords:", matched_keywords)
-
-        # STEP 7: Save document category
+        document_category = classification_result["document_category"]
 
         document.document_category = document_category
 
-        # STEP 8: Create extracted-text directory
+        print("Document Category:", document_category)
 
-        EXTRACTED_DIR.mkdir(
-            parents=True,
-            exist_ok=True
-        )
+        # STEP 4: Save extracted text
 
-        # STEP 9: Save extracted text
+        EXTRACTED_DIR.mkdir(parents=True, exist_ok=True)
 
-        extracted_file_path = (
-            EXTRACTED_DIR / f"{document_id}.txt"
-        )
+        extracted_file_path = EXTRACTED_DIR / f"{document_id}.txt"
 
         extracted_file_path.write_text(
             cleaned_text,
             encoding="utf-8"
         )
 
-        # STEP 10: Update extracted-text path
+        document.extracted_text_path = str(extracted_file_path)
 
-        document.extracted_text_path = str(
-            extracted_file_path
-        )
+        # STEP 5: Create chunks
 
-        # STEP 11: Split text into chunks
+        chunks = split_text_into_chunks(cleaned_text)
 
-        chunks = split_text_into_chunks(
-            cleaned_text
-        )
+        # STEP 6: Replace existing chunks during reprocessing
 
-        # STEP 12: Save chunks in PostgreSQL
+        db.query(DocumentChunk).filter(
+            DocumentChunk.document_id == document_id
+        ).delete(synchronize_session=False)
+
+        db.commit()
+
+        # STEP 7: Save chunks in PostgreSQL
 
         save_document_chunks(
             db=db,
@@ -202,17 +140,41 @@ def process_document(document_id: int):
             chunks=chunks
         )
 
-        # STEP 13: Mark processing as successful
+        print("PostgreSQL chunks saved:", len(chunks))
+
+        # STEP 8: Index chunks in Elasticsearch
+
+        print("Starting Elasticsearch indexing...")
+
+        index_chunks()
+
+        print("Elasticsearch indexing completed.")
+
+        # STEP 9: Build FAISS vector index
+
+        print("Building FAISS vector index...")
+
+        build_faiss_index()
+
+        print("FAISS vector indexing completed.")
+
+        # STEP 10: Mark processing successful
+
+        document = (
+            db.query(Document)
+            .filter(Document.document_id == document_id)
+            .first()
+        )
 
         document.processing_status = "processed"
 
         add_processing_audit(
-            db=db,
-            document_id=document_id,
-            action="DOCUMENT_PROCESSING_SUCCESS",
-            status="SUCCESS",
-            details=(
-                f"Document processed successfully. "
+            db,
+            document_id,
+            "DOCUMENT_PROCESSING_SUCCESS",
+            "SUCCESS",
+            (
+                "Document processed and indexed successfully. "
                 f"Category: {document_category}; "
                 f"Total chunks: {len(chunks)}"
             )
@@ -223,14 +185,11 @@ def process_document(document_id: int):
         print("\n========== DOCUMENT PROCESSING RESULT ==========")
 
         print("Document ID:", document_id)
-
         print("Document Category:", document_category)
-
         print("Total Chunks:", len(chunks))
-
-        print(
-            f"Document {document_id} processed successfully."
-        )
+        print("Elasticsearch: Indexed")
+        print("FAISS: Indexed")
+        print("Processing Status: processed")
 
     except Exception as error:
 
@@ -249,11 +208,11 @@ def process_document(document_id: int):
                 document.processing_status = "failed"
 
                 add_processing_audit(
-                    db=db,
-                    document_id=document_id,
-                    action="DOCUMENT_PROCESSING_FAILED",
-                    status="FAILED",
-                    details=(
+                    db,
+                    document_id,
+                    "DOCUMENT_PROCESSING_FAILED",
+                    "FAILED",
+                    (
                         "Document processing failed. "
                         f"Error type: {type(error).__name__}"
                     )
@@ -265,13 +224,9 @@ def process_document(document_id: int):
 
             db.rollback()
 
-            print(
-                "Could not save document processing failure audit."
-            )
+            print("Could not save processing failure audit.")
 
-        print(
-            f"Document processing failed: {error}"
-        )
+        print(f"Document processing failed: {error}")
 
     finally:
 
